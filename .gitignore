@@ -65,3 +65,5 @@ nul
 /fix_*.py
 /fix_*.sh
 /gen_hash.py
+AGENTS.md
+.cursorrules

@@ -22,7 +22,14 @@ PRIVATE_NETS = [
 ]
 
 
-def validate_external_url(url: str) -> None:
+def validate_external_url(url: str, allow_unresolved: bool = False) -> None:
+    """Recusa URLs que apontam para loopback, link-local/metadados e (com
+    ALLOW_PRIVATE_TARGETS desligado) redes internas.
+
+    ``allow_unresolved`` aceita host que nao resolve agora (ex.: nome interno
+    cadastrado antes de o DNS existir): sem IP nao ha alvo a bloquear, e a
+    conexao falharia de qualquer jeito. O que resolve continua checado.
+    """
     allow_private_targets = os.getenv("ALLOW_PRIVATE_TARGETS", "true").lower() in ("1", "true", "yes", "on")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -37,6 +44,8 @@ def validate_external_url(url: str) -> None:
         try:
             infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
+            if allow_unresolved:
+                return
             raise ValueError("Host inválido ou não resolvível.") from exc
         addresses = []
         for info in infos:
@@ -48,6 +57,9 @@ def validate_external_url(url: str) -> None:
         if not addresses:
             raise ValueError("Host inválido ou não resolvível.")
 
+    # ::ffff:127.0.0.1 e ::ffff:169.254.169.254 chegam ao alvo IPv4, mas um
+    # IPv6Address nunca "está" numa rede IPv4: sem desembrulhar, passavam.
+    addresses = [ip.ipv4_mapped if getattr(ip, "ipv4_mapped", None) else ip for ip in addresses]
     for ip in addresses:
         for net in ALWAYS_BLOCKED:
             if ip in net:

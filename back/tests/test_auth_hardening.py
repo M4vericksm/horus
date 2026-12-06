@@ -177,3 +177,49 @@ def test_codigo_invalido_nao_ativa_mfa(client):
     r1 = c.post("/api/login", json={"username": "operador", "password": "x"}).json()
     # senha errada nem chega ao MFA
     assert "pre_auth" not in r1
+
+
+# ──────────────────────────────────────────
+# /api/register/confirm não pode virar login sem senha
+# ──────────────────────────────────────────
+
+async def _definir_mfa(email, secret, enabled):
+    from sqlalchemy import select
+    async with database.AsyncSessionLocal() as db:
+        u = (await db.execute(
+            select(models.User).where(models.User.email == email)
+        )).scalars().first()
+        u.mfa_secret = secret
+        u.mfa_enabled = enabled
+        await db.commit()
+
+
+@pytest.mark.parametrize("mfa_ja_ativo", [True, False])
+def test_confirmacao_de_cadastro_nao_emite_sessao_para_conta_ativa(client, mfa_ja_ativo):
+    """Antes, e-mail + código TOTP (sem senha) devolvia sessão de conta ativa:
+    o login virava fator único, sujeito a força bruta no código de 6 dígitos."""
+    c, _ = client
+    email = f"ativo{int(mfa_ja_ativo)}@example.com"
+    secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    c.post("/api/register", json={"email": email, "password": SENHA_FORTE})
+    _run(_aprovar(email))
+    _run(_definir_mfa(email, secret, mfa_ja_ativo))
+
+    r = c.post("/api/register/confirm", json={"email": email, "code": _codigo_atual(secret)})
+
+    assert r.status_code == 404
+    assert "session_token" not in r.text
+
+
+def test_confirmacao_de_cadastro_pendente_nao_emite_sessao(client):
+    c, _ = client
+    email = "pendente-mfa@example.com"
+    secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    c.post("/api/register", json={"email": email, "password": SENHA_FORTE})
+    _run(_definir_mfa(email, secret, False))
+
+    r = c.post("/api/register/confirm", json={"email": email, "code": _codigo_atual(secret)})
+
+    assert r.status_code == 200
+    assert r.json().get("pending_approval") is True
+    assert "session_token" not in r.text

@@ -138,3 +138,20 @@ def test_blocked_domain_when_resolves_to_private(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     with pytest.raises(ValueError, match="bloqueado"):
         validate_external_url("https://localhost.evil.com/")
+
+
+@pytest.mark.parametrize("url", [
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:169.254.169.254]/latest/meta-data/",
+])
+def test_ipv4_mapeado_em_ipv6_tambem_e_bloqueado(url):
+    with pytest.raises(ValueError):
+        validate_external_url(url)
+
+
+def test_cadastro_de_servidor_de_backup_recusa_loopback_e_metadados(api_client, headers):
+    c = api_client
+    for url in ("http://127.0.0.1:5432", "http://169.254.169.254/api/v1/external"):
+        r = c.post("/api/backup/servers", headers=headers,
+                   json={"name": "x", "url": url, "token": "t"})
+        assert r.status_code == 400, url

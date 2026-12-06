@@ -392,9 +392,9 @@ def _normalize_url(value: str) -> str:
     return base if base.startswith("http") else f"https://{base}"
 
 
-def _validate_external_url_or_400(url: str):
+def _validate_external_url_or_400(url: str, allow_unresolved: bool = False):
     try:
-        validate_external_url(url)
+        validate_external_url(url, allow_unresolved=allow_unresolved)
     except ValueError as e:
         raise HTTPException(
             status_code=400,
@@ -658,10 +658,14 @@ async def api_key_middleware(request: Request, call_next):
                     )
                 )).scalars().first()
         except Exception:
-            # Falha de banco: deixa seguir para o handler normal tratar/retornar
-            # o erro apropriado, em vez de derrubar toda a API no middleware.
-            _user = None
-            return await call_next(request)
+            # Falha de banco: sem conferir revogação não há como saber se o
+            # token ainda vale (logout, conta desativada). Falhar fechado: 503,
+            # e o front pede para tentar de novo, em vez de deixar passar.
+            logger.exception("Checagem de sessão indisponível (banco)")
+            return JSONResponse(
+                status_code=503,
+                content={"detail": api_error("session_check_unavailable", "Serviço temporariamente indisponível.", "Tente novamente em instantes.")},
+            )
         if _user is None or int(getattr(_user, "token_version", 0) or 0) != int(claims.get("v", 0) or 0):
             return JSONResponse(
                 status_code=401,
@@ -1041,24 +1045,24 @@ async def register(data: RegisterRequest, db: AsyncSession = Depends(database.ge
 
 @app.post("/api/register/confirm")
 async def register_confirm(data: RegisterConfirmRequest, db: AsyncSession = Depends(database.get_db)):
-    """Enrolamento de MFA do cadastro self-service.
+    """Enrolamento de MFA do cadastro self-service (fluxo antigo).
 
-    Mantido por compatibilidade com o fluxo antigo. Como o cadastro agora nasce
-    inativo, a conta continua sem acesso até a aprovação: aqui não se emite
-    sessão. O enrolamento definitivo acontece no primeiro login aprovado.
+    NUNCA emite sessão: só e-mail + código TOTP não prova posse da senha. A
+    versão anterior devolvia sessão para conta ativa, o que transformava o
+    login em fator único (força bruta só no código de 6 dígitos). Conta ativa
+    ou com MFA já confirmado recebe a mesma resposta de "não encontrado", para
+    a rota não servir de oráculo; o acesso é sempre por /api/login.
     """
     email = (data.email or "").strip().lower()
     user = (await db.execute(select(models.User).where(models.User.email == email))).scalars().first()
-    if not user or not user.mfa_secret:
+    if not user or not user.mfa_secret or user.is_active or user.mfa_enabled:
         raise HTTPException(status_code=404, detail=api_error("register_not_found", "Cadastro não encontrado.", "Refaça o cadastro."))
     if not _totp_verify(user.mfa_secret, data.code):
         raise HTTPException(status_code=401, detail=api_error("mfa_invalid", "Código inválido.", "Confira o código no app autenticador."))
     user.mfa_enabled = True
     await db.commit()
-    if not user.is_active:
-        return {"pending_approval": True,
-                "message": "MFA confirmado. Aguardando aprovação de um administrador."}
-    return _session_payload(user)
+    return {"pending_approval": True,
+            "message": "MFA confirmado. Aguardando aprovação de um administrador."}
 
 
 # ==========================================
@@ -1215,6 +1219,9 @@ async def get_bc_servers(db: AsyncSession = Depends(database.get_db)):
 
 @app.post("/api/backup/servers", response_model=BCServerResponse)
 async def create_bc_server(server: BCServerSchema, db: AsyncSession = Depends(database.get_db)):
+    # A URL recebe o token Bearer em toda sincronização: validar na entrada
+    # evita cadastrar loopback/metadados da nuvem como "servidor de backup".
+    _validate_external_url_or_400(_normalize_url(server.url), allow_unresolved=True)
     db_server = models.BCServer(**_encrypt_payload(server.model_dump(), {"token"}))
     db.add(db_server)
     await db.commit()
@@ -2020,6 +2027,7 @@ async def update_bc_server(server_id: int, data: BCServerSchema, db: AsyncSessio
             status_code=404,
             detail=api_error("bc_server_not_found", "Servidor Backup API não encontrado.", "Atualize a lista de servidores e tente novamente."),
         )
+    _validate_external_url_or_400(_normalize_url(data.url), allow_unresolved=True)
     server.name = data.name
     server.url = data.url
     if data.token != SECRET_MASK:
