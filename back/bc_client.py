@@ -13,6 +13,7 @@ import httpx
 from crypto import decrypt_secret
 from exceptions import BCAPIError
 from logger import logger
+from security import validate_external_url
 
 BC_API_PREFIX = "/api/v1/external"
 
@@ -28,6 +29,13 @@ def bc_url(server: Any, *parts: str) -> str:
             BC_API_PREFIX,
             mask_url(base),
         )
+    # Toda chamada a Backup API passa por aqui e leva o token Bearer: revalida
+    # o destino a cada uso, porque servidores cadastrados antes da validacao (ou
+    # um DNS que mudou) podem apontar para loopback ou metadados da nuvem.
+    try:
+        validate_external_url(base, allow_unresolved=True)
+    except ValueError as exc:
+        raise BCAPIError(f"URL da Backup API bloqueada: {exc}", mask_url(base)) from exc
     path = "/".join(str(part).strip("/") for part in parts if str(part).strip("/"))
     return f"{base}/{path}" if path else base
 

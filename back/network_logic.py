@@ -8,7 +8,8 @@ from logger import logger
 from exceptions import BCConnectionError, SSHAuthError, SSHTimeoutError
 
 # Máximo de conexões SSH simultâneas — configurável via variável de ambiente
-MAX_SSH_CONCURRENT = int(os.getenv("MAX_SSH_CONCURRENT", "20"))
+# `or`: o .env.example traz a variavel vazia, e int("") derrubava o import.
+MAX_SSH_CONCURRENT = int(os.getenv("MAX_SSH_CONCURRENT") or 20)
 
 # Semáforo asyncio: limita quantas co-rotinas podem aguardar uma conexão SSH
 # ao mesmo tempo, sem bloquear o event loop
